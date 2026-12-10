@@ -1,167 +1,117 @@
-# Prototype Deteksi Motor dan Estimasi Gap
+# Motorcycle Parking Gap Detection
 
-Proyek ini memakai `best.pt` untuk mendeteksi motor pada video. Bounding box dibuat oleh YOLO, sedangkan **gap tidak dideteksi oleh YOLO**. Gap dihitung dari jarak `bottom-center` motor yang bersebelahan dalam baris parkir yang sama.
+A computer vision prototype for motorcycle parking areas without individually marked bays. A YOLOv8n checkpoint detects motorcycles in video; a separate geometric algorithm estimates whether the visible space along a configured parking row could accommodate additional motorcycles. A Streamlit dashboard provides a simple upload and video preview workflow.
 
-## Isi proyek
+**This is a proof of concept.** Gap capacity is an estimate based on image coordinates and a camera-specific reference pitch, not a measured physical distance or a validated number of available spaces.
 
-- `best.pt` — model hasil training.
-- `process_parking_video.py` — program utama untuk satu video.
-- `run_demo.py` — memproses dua video contoh sekaligus.
-- `video_configs.json` — ROI/baris parkir, pitch, confidence, dan mode tiap video.
-- `test_gap_calculation.py` — pengujian geometri gap tanpa memproses video.
-- `test_temporal_smoothing.py` — pengujian stabilitas gap sepanjang waktu.
-- `requirements.txt` — library Python.
+![Parking row and motorcycle detection preview](outputs/preview_video2.jpg)
 
-## Cara paling mudah di VS Code (Windows)
+## How it works
 
-1. Ekstrak ZIP proyek.
-2. Salin dua video ke folder yang sama dengan `run_demo.py`:
-   - `VID20261110141233.mp4`
-   - `VID20261110141303.mp4`
-3. Buka folder proyek di VS Code.
-4. Buka menu **Terminal → New Terminal**.
-5. Jalankan:
+1. **Detect motorcycles.** `best.pt` produces motorcycle bounding boxes. The bottom center of each box approximates the motorcycle's position on the ground.
+2. **Assign parking rows.** A camera profile in `video_configs.json` defines polygons for the parking rows. Detections are included only when their bottom center falls within a row polygon and its configured boundary interval. Roadways outside the rows are excluded.
+3. **Estimate gaps.** Motorcycles in a row are ordered along its axis. The distance between adjacent positions is compared with that row's `reference_pitch`. Gap is **calculated from detections**; it is not a YOLO class.
+4. **Handle row edges cautiously.** Edge gaps are considered only when the configured physical end of the row is visible. An empty row is reported only when both physical ends are visible. The current camera profiles mark cropped or continuing row ends as not visible.
+5. **Stabilize the display.** Optional temporal smoothing requires a gap to persist before it appears and tolerates brief detection losses. This does not track individual motorcycles or retrain the detector.
 
-   ```powershell
-   python -m pip install -r requirements.txt
-   python run_demo.py
-   ```
-
-   Alternatif: klik dua kali `run_demo.bat`.
-
-6. Hasil muncul di folder `outputs`:
-   - `hasil_video1_deteksi.mp4`
-   - `hasil_video2_gap.mp4`
-
-Jika perintah `python` tidak dikenali, instal Python 3.10 atau 3.11 dan centang **Add Python to PATH**.
-
-## Memproses video lain
-
-```powershell
-python process_parking_video.py `
-  --model best.pt `
-  --input video_baru.mp4 `
-  --output hasil_video_baru.mp4 `
-  --config video_configs.json `
-  --profile generic_detection
-```
-
-`generic_detection` hanya menggambar bounding box. Untuk estimasi gap pada kamera baru, buat profil baru di `video_configs.json` dan kalibrasi:
-
-- polygon baris/ROI;
-- arah baris (`axis`);
-- `boundary_start` dan `boundary_end` dalam koordinat normalisasi 0–1;
-- `boundary_visibility.start` dan `boundary_visibility.end` untuk menandai apakah
-  ujung fisik baris benar-benar terlihat;
-- `reference_pitch` sebagai rasio terhadap lebar frame;
-- `edge_margin_pitch` (default `0.5`);
-- confidence dan ukuran inferensi.
-
-Koordinat polygon dan boundary memakai rasio 0–1 sehingga tidak bergantung pada
-resolusi. Contoh titik `[0.5, 0.25]` berarti x = 50% lebar dan y = 25% tinggi
-gambar.
-
-## Cara kerja output
-
-- Kotak biru: prediksi motor dari YOLO.
-- Titik kuning: `bottom-center` motor, sebagai pendekatan posisi di lantai.
-- Garis/poligon biru muda: baris parkir/ROI.
-- Garis hijau: gap internal di antara dua motor.
-- Garis oranye: gap tepi dari boundary ke motor pertama/terakhir.
-- Garis ungu: baris kosong dari `boundary_start` ke `boundary_end`.
-- Label gap menampilkan tipe (`internal`, `edge_start`, `edge_end`, atau
-  `empty_row`) dan estimasi kapasitas.
-- Panel atas: jumlah deteksi, kandidat gap, dan estimasi kapasitas tambahan.
-
-## P3: Boundary / Edge Gaps dan Empty Rows
-
-Setiap motor direpresentasikan oleh titik `bottom-center` bounding box. Titik
-tersebut dan kedua boundary diproyeksikan sepanjang `axis` baris. Pitch selalu
-diambil dari `reference_pitch` milik row yang sedang dihitung.
-
-Rumus gap internal tetap:
+For adjacent motorcycles, the initial internal-gap estimate is:
 
 ```text
 capacity = max(0, floor(distance / reference_pitch + tolerance) - 1)
 ```
 
-Karena titik motor merepresentasikan pusat kendaraan, edge gap mengurangi ruang
-setara `edge_margin_pitch` sebelum menghitung slot:
+All distances here are in image pixels after scaling the configured pitch to the frame. The result is an approximate number of additional motorcycles, not a guarantee that a motorcycle can safely park there.
 
-```text
-capacity = max(0, floor(distance / reference_pitch
-                        + tolerance - edge_margin_pitch))
+## Quick start
+
+Use a Python environment compatible with the packages in `requirements.txt` (Python 3.10 or 3.11 is a practical starting point).
+
+```bash
+git clone https://github.com/HydraFish/parking-motor-gap-detection.git
+cd parking-motor-gap-detection
+python -m pip install -r requirements.txt
 ```
 
-Dengan nilai default `edge_margin_pitch = 0.5`, boundary dianggap sebagai tepi
-fisik baris, bukan pusat slot. Jika tidak ada motor dalam row, kapasitas dihitung
-dari seluruh panjang proyeksi `boundary_start` sampai `boundary_end`:
+The repository includes `best.pt` and example camera profiles, but the original input videos are not included.
 
-```text
-capacity = max(0, floor(row_length / reference_pitch + tolerance))
-```
+### Streamlit dashboard
 
-Tepi frame kamera tidak otomatis merupakan batas fisik parkiran. `edge_start`
-hanya dihitung jika `boundary_visibility.start` bernilai `true`, dan `edge_end`
-hanya dihitung jika `boundary_visibility.end` bernilai `true`. Empty row hanya
-dilaporkan ketika kedua batas fisik terlihat dan valid. Gap internal tetap dapat
-dihitung karena kedua ujungnya berasal dari motor yang terlihat.
-
-Pada profil `video2_gap_demo`, kedua visibility setiap row bernilai `false`
-karena baris parkir masih berlanjut atau kendaraan terpotong pada tepi frame.
-Koordinat boundary tetap membatasi anggota row, tetapi tidak diperlakukan sebagai
-ujung fisik untuk edge gap atau empty row.
-
-Hasil masih estimasi relatif dalam piksel, bukan ukuran meter.
-
-Logika perhitungan dipisahkan dari fungsi visualisasi sehingga dapat diuji
-tanpa membuka video. Jalankan pengujian sederhana dengan:
-
-```powershell
-python -m unittest -v test_gap_calculation.py
-```
-
-## P4: Temporal Hysteresis / Stability Smoothing
-
-P3 menghitung lokasi dan kapasitas gap secara geometri pada satu frame. P4
-menstabilkan hasil P3 sepanjang waktu sebelum gap dihitung dan ditampilkan.
-P4 tidak melakukan tracking motor, tidak mengubah deteksi YOLO, dan bukan
-training model baru.
-
-Pada `video2_gap_demo`, `activation_seconds = 1.5` berarti gap harus terus
-ditemukan selama 1,5 detik sebelum dikonfirmasi. `release_seconds = 0.75`
-mempertahankan gap terkonfirmasi selama kehilangan sementara hingga 0,75 detik.
-Pencocokan ant_frame memakai row, jenis gap, dan overlap interval sepanjang axis
-row. Kapasitas stabil menggunakan median lima pengamatan terakhir.
-
-Jika `temporal_smoothing.enabled` tidak ada atau bernilai `false`, hasil P3
-langsung digunakan tanpa penundaan. Video 1 tetap memakai mode
-`detection_only`, sehingga P4 tidak dijalankan.
-
-```powershell
-python test_temporal_smoothing.py
-```
-
-## Catatan dua video contoh
-
-- **Video 2** cocok untuk demo penuh karena POV lebih dekat, baris mendatar, dan motor terdeteksi satu per satu.
-- **Video 1** sangat jauh dan padat. Model sering membuat satu box untuk beberapa motor. Program memakai potongan gambar agar objek lebih besar, tetapi mode gap sengaja dinonaktifkan karena hasil geometri akan menyesatkan.
-
-Untuk laporan/demonstrasi dosen, gunakan Video 2 sebagai hasil utama dan Video 1 sebagai contoh keterbatasan serta rencana peningkatan model/data.
-
-## Pernyataan yang aman saat demo
-
-> YOLO mendeteksi motor. Sistem kemudian mengambil bottom-center setiap bounding box, memasukkannya ke baris parkir, mengurutkannya sepanjang baris, lalu membandingkan jarak antarmotor dengan reference parking pitch. Karena belum ada ground truth kapasitas gap dan belum dikalibrasi dalam meter, hasil ini adalah qualitative proof of concept.
-
-# Dashboard pemrosesan video
-
-Dashboard Streamlit memungkinkan pengguna mengunggah video, menjalankan inference
-`best.pt`, melihat progres, memutar hasil, dan mengunduh video beranotasi. Jalankan:
-
-```powershell
+```bash
 python -m streamlit run streamlit_app.py
 ```
 
-Atau klik dua kali `run_dashboard.bat`. Gunakan mode `Otomatis` agar video demo
-yang memiliki profil ROI memakai deteksi gap yang sesuai. Video lain akan memakai
-profil default `detection_only`.
+Upload a video to run inference, view progress, inspect the annotated output, and download the result. On Windows, `run_dashboard.bat` is also provided. In automatic mode, a known filename can select its calibrated profile. An unfamiliar video falls back to `generic_detection`, which draws detections without estimating parking gaps.
+
+### Process one video from the command line
+
+```bash
+python process_parking_video.py --model best.pt --input path/to/video.mp4 --output outputs/result.mp4 --config video_configs.json --profile auto
+```
+
+Use `--profile generic_detection` to explicitly request bounding boxes only. Use a named gap profile only for footage from the matching camera view. The CLI defaults to CPU; `--device 0` selects the first CUDA GPU when available.
+
+### Run the configured campus examples
+
+`run_demo.py` looks for seven specifically named campus videos under `data/`, skips those that are absent, and writes processed videos to `outputs/same_camera_gap_test/`:
+
+```bash
+python run_demo.py
+```
+
+See the `VIDEOS` list in [run_demo.py](run_demo.py) for the exact input filenames. Put your own footage through the single-video command or the dashboard instead of renaming it to a campus example just to select a profile.
+
+## Camera calibration
+
+Parking rows are continuous regions, not a grid of one space per motorcycle. Each camera angle therefore needs its own profile in [video_configs.json](video_configs.json):
+
+| Setting | Purpose |
+| --- | --- |
+| `mode` | `detection_only` or `gap` |
+| `rows[].polygon` | Visible parking area for one row; exclude the road |
+| `rows[].axis` | Direction along which neighboring motorcycles are ordered |
+| `boundary_start`, `boundary_end` | Interval used for row membership and possible edge gaps |
+| `boundary_visibility` | Whether each endpoint is a visible physical end of the row |
+| `reference_pitch` | Approximate normal motorcycle spacing for that row |
+| `temporal_smoothing` | Persistence and release times for displayed gaps |
+| `conf`, `imgsz`, `inference_stride` | Detector threshold, image size, and inference interval |
+
+Polygon and boundary points use normalized coordinates from 0 to 1. For example, `[0.5, 0.25]` is halfway across the frame and one quarter down. A different camera position or zoom requires checking the polygons, boundaries, and pitch again. The system does not automatically recognize which part of an arbitrary video is a valid parking row.
+
+The `video2_gap_demo` profile uses a 1.5-second activation period and a 0.75-second release period. Its row ends are marked as not physically visible, so internal gaps can be shown while edge and empty-row capacities are withheld.
+
+## What the annotations mean
+
+- **Blue boxes:** motorcycle detections from YOLO.
+- **Yellow points:** bottom-center positions used by the geometry.
+- **Cyan outlines:** configured parking-row regions.
+- **Green:** estimated gap between adjacent motorcycles (`internal`).
+- **Orange:** gap from a visible physical row edge to a motorcycle (`edge_start` or `edge_end`).
+- **Purple:** an empty row with both physical ends visible (`empty_row`).
+
+Colors indicate the type of estimate, not a ground-truth parking-space label. Depending on the profile, the output also displays detection, gap, and additional-capacity counts.
+
+## Project files
+
+| File | Role |
+| --- | --- |
+| [`best.pt`](best.pt) | YOLOv8n motorcycle detector checkpoint |
+| [`process_parking_video.py`](process_parking_video.py) | Video inference, row geometry, gap estimation, and rendering |
+| [`video_configs.json`](video_configs.json) | Per-camera detection and gap profiles |
+| [`streamlit_app.py`](streamlit_app.py) | Video upload and results dashboard |
+| [`run_demo.py`](run_demo.py) | Batch runner for named campus example videos |
+| [`run_campus_baseline.py`](run_campus_baseline.py) | Campus baseline analysis script |
+| [`test_gap_calculation.py`](test_gap_calculation.py) | Geometry and boundary tests |
+| [`test_temporal_smoothing.py`](test_temporal_smoothing.py) | Temporal smoothing tests |
+| [`DASHBOARD_GUIDE.md`](DASHBOARD_GUIDE.md) | Additional dashboard and presentation notes |
+
+Run the algorithm tests with:
+
+```bash
+python -m unittest -v test_gap_calculation test_temporal_smoothing
+```
+
+## Limitations
+
+The detector may miss distant, crowded, or occluded motorcycles and may place one box around several motorcycles. Any such error affects the gap estimate. Perspective, camera movement, parking angle, and non-motorcycle obstacles also matter. The camera profiles are manually calibrated, and this repository does not provide an independently labeled ground truth for gap capacity or a measured distance in meters. Treat displayed capacity as a qualitative estimate for the configured view.
+
+This repository is a group computer vision prototype. The included checkpoint, source code, and previews are for studying the workflow; the input videos and training dataset are not bundled here.
